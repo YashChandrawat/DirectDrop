@@ -9,6 +9,7 @@ const STATE_LABELS: Record<ConnectionMachineState, { label: string; colorClass: 
   negotiating: { label: 'Negotiating', colorClass: 'bg-accent-cyan', pulse: true },
   connecting: { label: 'Connecting', colorClass: 'bg-accent-cyan', pulse: true },
   connected: { label: 'Connected · Encrypted', colorClass: 'bg-accent-success', pulse: true },
+  reconnecting: { label: 'Reconnecting…', colorClass: 'bg-accent-warning', pulse: true },
   transferring: { label: 'Transferring', colorClass: 'bg-accent-violet', pulse: true },
   paused: { label: 'Paused', colorClass: 'bg-accent-warning' },
   verifying: { label: 'Verifying SHA-256', colorClass: 'bg-accent-cyan', pulse: true },

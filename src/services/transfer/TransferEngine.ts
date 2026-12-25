@@ -39,6 +39,7 @@ export interface TransferEngineCallbacks {
   onTransferPaused?: (paused: boolean) => void;
   onTransferCancelled?: (transferId: string) => void;
   onTransferError?: (error: DirectDropError) => void;
+  onPeerPong?: (rttMs: number) => void;
 }
 
 export class TransferEngine {
@@ -105,6 +106,13 @@ export class TransferEngine {
 
   async sendSasConfirm(verified: boolean): Promise<void> {
     await this.sendEncryptedControl({ type: 'sas-confirm', verified });
+  }
+
+  async sendPeerPing(): Promise<void> {
+    if (!this.channel || this.channel.readyState !== 'open' || !this.encryption.isReady()) {
+      return;
+    }
+    await this.sendEncryptedControl({ type: 'peer-ping', ts: Date.now() });
   }
 
   async acceptIncomingOffer(transferId: string): Promise<void> {
@@ -287,7 +295,10 @@ export class TransferEngine {
           return;
         }
 
-        const { downloadUrl, cleanup } = await state.handle.finalize(state.meta.mimeType);
+        const { blob, file, downloadUrl, cleanup } = await state.handle.finalize(
+          state.meta.mimeType,
+          state.meta.name
+        );
         const durationSeconds = Math.max(0.05, (performance.now() - this.receiveStartTime) / 1000);
         const artifact: ReceivedFileArtifact = {
           fileId: state.meta.fileId,
@@ -299,6 +310,8 @@ export class TransferEngine {
           sha256: computedHex,
           verified: true,
           downloadUrl,
+          blob,
+          file,
           receivedAt: new Date().toISOString(),
           cleanup,
         };
@@ -350,6 +363,14 @@ export class TransferEngine {
         this.activeIncomingOffer = null;
         this.activeTransferId = null;
         this.callbacks.onTransferCancelled?.(msg.transferId);
+        return;
+
+      case 'peer-ping':
+        await this.sendEncryptedControl({ type: 'peer-pong', ts: msg.ts }).catch(() => {});
+        return;
+
+      case 'peer-pong':
+        this.callbacks.onPeerPong?.(Math.max(0, Date.now() - msg.ts));
         return;
 
       default:

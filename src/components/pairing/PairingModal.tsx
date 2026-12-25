@@ -1,6 +1,6 @@
 import { Check, ClipboardPaste, Copy, Eye, EyeOff, Globe, Share2, ShieldCheck, ShieldX, Wifi } from 'lucide-react';
 import QRCode from 'qrcode';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useAppStore } from '../../stores/useAppStore';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useToastStore } from '../../stores/useToastStore';
@@ -12,7 +12,9 @@ import { DeviceConnectionVisual } from './DeviceConnectionVisual';
 
 export function PairingModal() {
   const open = useAppStore((s) => s.pairingModalOpen);
-  const onClose = () => useAppStore.getState().setPairingModalOpen(false);
+  const onClose = useCallback(() => {
+    useAppStore.getState().setPairingModalOpen(false);
+  }, []);
   const selectedMode = useAppStore((s) => s.selectedMode);
   const setSelectedMode = useAppStore((s) => s.setSelectedMode);
   const localDeviceLabel = useAppStore((s) => s.localDeviceLabel);
@@ -433,9 +435,17 @@ export function PairingModal() {
                         id="dd-join-code"
                         type="text"
                         inputMode="numeric"
+                        pattern="[0-9]*"
+                        autoComplete="one-time-code"
+                        enterKeyHint="go"
                         maxLength={6}
                         value={joinCode}
                         onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && joinCode.length === 6 && !busy) {
+                            void handleJoinRemote();
+                          }
+                        }}
                         placeholder="000000"
                         className="w-full h-12 rounded-xl bg-surface-elevated border border-border-strong px-4 text-center font-mono text-2xl tracking-[0.28em] text-content-primary focus:outline-none focus:ring-2 focus:ring-accent-violet/60 tabular-nums"
                       />
@@ -553,7 +563,7 @@ export function PairingModal() {
                         value={pastedAnswer}
                         onChange={(e) => setPastedAnswer(e.target.value)}
                         placeholder="DD1...."
-                        className="w-full rounded-xl bg-surface-elevated border border-border-strong p-2.5 text-[11px] font-mono text-content-primary focus:outline-none focus:ring-2 focus:ring-accent-cyan/60 resize-none break-all"
+                        className="w-full rounded-xl bg-surface-elevated border border-border-strong p-2.5 text-base sm:text-[11px] font-mono text-content-primary focus:outline-none focus:ring-2 focus:ring-accent-cyan/60 resize-none break-all"
                       />
                     </div>
                     <Button
@@ -593,7 +603,7 @@ export function PairingModal() {
                       value={pastedOffer}
                       onChange={(e) => setPastedOffer(e.target.value)}
                       placeholder="DD1...."
-                      className="w-full rounded-xl bg-surface-elevated border border-border-strong p-2.5 text-[11px] font-mono text-content-primary focus:outline-none focus:ring-2 focus:ring-accent-cyan/60 resize-none break-all"
+                      className="w-full rounded-xl bg-surface-elevated border border-border-strong p-2.5 text-base sm:text-[11px] font-mono text-content-primary focus:outline-none focus:ring-2 focus:ring-accent-cyan/60 resize-none break-all"
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <Button

@@ -3,10 +3,12 @@ import {
   Download,
   FileDown,
   Link2,
+  Share,
   ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
+import { useMemo } from 'react';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -14,10 +16,20 @@ import { ProgressRing } from '../components/ui/ProgressRing';
 import { StatusIndicator } from '../components/ui/StatusIndicator';
 import { useAppStore } from '../stores/useAppStore';
 import { useSessionStore } from '../stores/useSessionStore';
+import { useToastStore } from '../stores/useToastStore';
+import type { ReceivedFileArtifact } from '../types';
+import {
+  canShareArtifacts,
+  isIosDevice,
+  isMobileDevice,
+  saveArtifactToDownloads,
+  shareArtifactsToDevice,
+} from '../utils/download';
 import { formatBytes, formatDurationSeconds, formatSpeed } from '../utils/formatters';
 
 export function ReceiveFiles() {
   const setPairingModalOpen = useAppStore((s) => s.setPairingModalOpen);
+  const pushToast = useToastStore((s) => s.push);
   const {
     machineState,
     activePeer,
@@ -31,9 +43,58 @@ export function ReceiveFiles() {
     clearReceivedArtifacts,
   } = useSessionStore();
 
+  const onIos = useMemo(() => isIosDevice(), []);
+  const onMobile = useMemo(() => isMobileDevice(), []);
+  const canShareAll = useMemo(
+    () => onMobile && receivedFiles.length > 1 && canShareArtifacts(receivedFiles),
+    [onMobile, receivedFiles]
+  );
+
   const isReceiving =
     (machineState === 'transferring' || machineState === 'paused' || machineState === 'verifying') &&
     liveMetrics.direction === 'received';
+
+  const handleSaveToFiles = async (file: ReceivedFileArtifact) => {
+    const result = await shareArtifactsToDevice([file]);
+    if (result === 'unsupported') {
+      const ok = saveArtifactToDownloads(file);
+      if (!ok) {
+        pushToast({
+          type: 'error',
+          title: 'Could not save file',
+          description: 'Please ask the sender to resend this file.',
+        });
+      }
+    }
+  };
+
+  const handleDirectDownload = (file: ReceivedFileArtifact) => {
+    const ok = saveArtifactToDownloads(file);
+    if (!ok) {
+      pushToast({
+        type: 'error',
+        title: 'Could not download file',
+        description: 'Please ask the sender to resend this file.',
+      });
+      return;
+    }
+    if (onIos) {
+      pushToast({
+        type: 'info',
+        title: 'Download started',
+        description: 'Tip: Use "Save to Files" to pick "On My iPhone" instead of iCloud Drive.',
+      });
+    }
+  };
+
+  const handleSaveAll = async () => {
+    const result = await shareArtifactsToDevice(receivedFiles);
+    if (result === 'unsupported') {
+      for (const file of receivedFiles) {
+        saveArtifactToDownloads(file);
+      }
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -146,52 +207,91 @@ export function ReceiveFiles() {
 
       {/* Received Verified Files */}
       <Card className="p-6">
-        <div className="flex items-center justify-between gap-4 pb-4 border-b border-border-subtle">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-border-subtle">
           <h3 className="text-base font-semibold text-content-primary tabular-nums">
             Ready to download{receivedFiles.length > 0 ? ` · ${receivedFiles.length}` : ''}
           </h3>
           {receivedFiles.length > 0 ? (
-            <Button variant="ghost" size="sm" onClick={clearReceivedArtifacts}>
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>Clear List</span>
-            </Button>
+            <div className="flex items-center gap-2">
+              {canShareAll ? (
+                <Button variant="cyan" size="sm" onClick={() => void handleSaveAll()}>
+                  <Share className="h-3.5 w-3.5" />
+                  <span>Save All</span>
+                </Button>
+              ) : null}
+              <Button variant="ghost" size="sm" onClick={clearReceivedArtifacts}>
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Clear List</span>
+              </Button>
+            </div>
           ) : null}
         </div>
 
+        {onIos && receivedFiles.length > 0 ? (
+          <p className="mt-3 text-xs text-content-secondary bg-surface-elevated/60 rounded-xl px-3.5 py-2.5">
+            iPhone &amp; iPad tip: Tap <strong className="text-content-primary">Save to Files</strong>, then choose{' '}
+            <strong className="text-content-primary">Save to Files → On My iPhone</strong> to store directly on your device instead of iCloud Drive.
+          </p>
+        ) : null}
+
         {receivedFiles.length > 0 ? (
           <div className="divide-y divide-border-subtle pt-1">
-            {receivedFiles.map((file) => (
-              <div key={file.fileId} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-2">
-                    <p className="text-sm font-medium text-content-primary truncate">{file.name}</p>
-                    <ShieldCheck className="h-3.5 w-3.5 text-accent-success shrink-0" />
+            {receivedFiles.map((file) => {
+              const showMobileShare = onMobile && canShareArtifacts([file]);
+              return (
+                <div key={file.fileId} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2">
+                      <p className="text-sm font-medium text-content-primary truncate">{file.name}</p>
+                      <ShieldCheck className="h-3.5 w-3.5 text-accent-success shrink-0" />
+                    </div>
+                    <p className="text-xs text-content-secondary tabular-nums font-mono truncate">
+                      {formatBytes(file.sizeBytes)} · SHA-256: {file.sha256.slice(0, 16)}…
+                    </p>
                   </div>
-                  <p className="text-xs text-content-secondary tabular-nums font-mono truncate">
-                    {formatBytes(file.sizeBytes)} · SHA-256: {file.sha256.slice(0, 16)}…
-                  </p>
-                </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <a
-                    href={file.downloadUrl}
-                    download={file.name}
-                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent-cyan text-[#061318] text-xs font-semibold hover:brightness-105 transition whitespace-nowrap"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Save File</span>
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => removeReceivedArtifact(file.fileId)}
-                    aria-label={`Remove ${file.name}`}
-                    className="h-9 w-9 rounded-xl inline-flex items-center justify-center text-content-muted hover:text-accent-danger hover:bg-surface-elevated cursor-pointer"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {showMobileShare ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveToFiles(file)}
+                          className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent-cyan text-[#061318] text-xs font-semibold hover:brightness-105 transition whitespace-nowrap cursor-pointer"
+                        >
+                          <Share className="h-3.5 w-3.5" />
+                          <span>Save to Files</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDirectDownload(file)}
+                          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-border-subtle bg-surface-elevated text-content-primary text-xs font-medium hover:bg-surface-hover transition whitespace-nowrap cursor-pointer"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>Download</span>
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleDirectDownload(file)}
+                        className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent-cyan text-[#061318] text-xs font-semibold hover:brightness-105 transition whitespace-nowrap cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Save File</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => removeReceivedArtifact(file.fileId)}
+                      aria-label={`Remove ${file.name}`}
+                      className="h-9 w-9 rounded-xl inline-flex items-center justify-center text-content-muted hover:text-accent-danger hover:bg-surface-elevated cursor-pointer"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         ) : (
           <EmptyState

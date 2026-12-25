@@ -68,7 +68,10 @@ export class ConnectionManager {
     pc.oniceconnectionstatechange = () => {
       if (pc.iceConnectionState === 'failed') {
         this.callbacks.onConnectionStateChange?.('failed');
+      } else if (pc.iceConnectionState === 'disconnected') {
+        this.callbacks.onConnectionStateChange?.('disconnected');
       } else if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        this.callbacks.onConnectionStateChange?.('connected');
         void this.detectTransportPath();
       }
     };
@@ -93,6 +96,18 @@ export class ConnectionManager {
 
   getDataChannel(): RTCDataChannel | null {
     return this.channel;
+  }
+
+  getDataChannelState(): RTCDataChannelState | 'closed' {
+    return this.channel ? this.channel.readyState : 'closed';
+  }
+
+  getConnectionState(): RTCPeerConnectionState | 'closed' {
+    return this.pc ? this.pc.connectionState : 'closed';
+  }
+
+  getIceConnectionState(): RTCIceConnectionState | 'closed' {
+    return this.pc ? this.pc.iceConnectionState : 'closed';
   }
 
   /**
@@ -132,12 +147,26 @@ export class ConnectionManager {
     };
   }
 
-  async createOffer(): Promise<RTCSessionDescriptionInit> {
+  async createOffer(options?: RTCOfferOptions): Promise<RTCSessionDescriptionInit> {
     if (!this.pc) throw new DirectDropError('WEBRTC_NOT_READY', 'Peer connection is not initialized.');
-    if (!this.channel) {
+    if (!this.channel || this.channel.readyState === 'closed') {
       this.createOfferDataChannel();
     }
-    const offer = await this.pc.createOffer();
+    const offer = await this.pc.createOffer(options);
+    await this.pc.setLocalDescription(offer);
+    return offer;
+  }
+
+  async restartIceAndCreateOffer(): Promise<RTCSessionDescriptionInit> {
+    if (!this.pc) throw new DirectDropError('WEBRTC_NOT_READY', 'Peer connection is not initialized.');
+    if (this.pc.signalingState !== 'stable') {
+      // Roll back stale pending offer before issuing a fresh ICE restart offer
+      await this.pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+    }
+    if (!this.channel || this.channel.readyState === 'closed') {
+      this.createOfferDataChannel();
+    }
+    const offer = await this.pc.createOffer({ iceRestart: true });
     await this.pc.setLocalDescription(offer);
     return offer;
   }
@@ -147,6 +176,7 @@ export class ConnectionManager {
     remoteCandidates: RTCIceCandidateInit[] = []
   ): Promise<RTCSessionDescriptionInit> {
     if (!this.pc) throw new DirectDropError('WEBRTC_NOT_READY', 'Peer connection is not initialized.');
+    this.remoteDescriptionSet = false;
     await this.pc.setRemoteDescription({ type: 'offer', sdp });
     this.remoteDescriptionSet = true;
     for (const candidate of remoteCandidates) {

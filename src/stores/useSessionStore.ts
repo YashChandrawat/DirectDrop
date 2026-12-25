@@ -75,6 +75,7 @@ interface SessionState {
   removeReceivedArtifact: (fileId: string) => void;
   clearReceivedArtifacts: () => void;
   disconnectSession: (silent?: boolean) => void;
+  initLifecycleListeners: () => () => void;
 }
 
 const stateMachine = new ConnectionStateMachine();
@@ -85,14 +86,81 @@ let connectionManager: ConnectionManager | null = null;
 let transferEngine: TransferEngine | null = null;
 let unsubSignalMsg: (() => void) | null = null;
 let unsubSignalClose: (() => void) | null = null;
+let unsubSignalReconnect: (() => void) | null = null;
 let currentAuth: { sessionId: string; peerId: string; authToken: string } | null = null;
 let offerSentForSessionId: string | null = null;
 let offlineWatchdogTimer: number | null = null;
+let iceRestartTimer: number | null = null;
+let lastIceRestartAt = 0;
+let dataChannelPingTimer: number | null = null;
+let wakeLockSentinel: { release: () => Promise<void>; released?: boolean } | null = null;
 
 function clearOfflineWatchdog() {
   if (offlineWatchdogTimer !== null) {
     window.clearTimeout(offlineWatchdogTimer);
     offlineWatchdogTimer = null;
+  }
+}
+
+function clearIceRestartTimer() {
+  if (iceRestartTimer !== null) {
+    window.clearTimeout(iceRestartTimer);
+    iceRestartTimer = null;
+  }
+}
+
+function stopDataChannelPing() {
+  if (dataChannelPingTimer !== null) {
+    window.clearInterval(dataChannelPingTimer);
+    dataChannelPingTimer = null;
+  }
+}
+
+async function requestWakeLock() {
+  if (typeof navigator === 'undefined' || typeof document === 'undefined') return;
+  if (document.visibilityState !== 'visible') return;
+  const wl = (navigator as Navigator & {
+    wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void>; released?: boolean }> };
+  }).wakeLock;
+  if (!wl) return;
+  if (wakeLockSentinel && !wakeLockSentinel.released) return;
+  try {
+    wakeLockSentinel = await wl.request('screen');
+  } catch {
+    // Best effort — ignored when unsupported or blocked by battery saver
+  }
+}
+
+function releaseWakeLock() {
+  if (wakeLockSentinel) {
+    const sentinel = wakeLockSentinel;
+    wakeLockSentinel = null;
+    void sentinel.release().catch(() => {});
+  }
+}
+
+const SESSION_META_KEY = 'dd_active_session_v1';
+
+function saveSessionAuthToTab(auth: {
+  sessionId: string;
+  peerId: string;
+  authToken: string;
+  role: 'host' | 'guest';
+  mode: ConnectionMode;
+  pairingCode?: string | null;
+}) {
+  try {
+    sessionStorage.setItem(SESSION_META_KEY, JSON.stringify(auth));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function clearSessionAuthFromTab() {
+  try {
+    sessionStorage.removeItem(SESSION_META_KEY);
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -119,6 +187,8 @@ export const useSessionStore = create<SessionState>((set, get) => {
       {
       onPeerHello: (peerLabel, fingerprint) => {
         clearOfflineWatchdog();
+        clearIceRestartTimer();
+        const wasReconnecting = stateMachine.getState() === 'reconnecting';
         set((state) => ({
           lastError: null,
           activePeer: {
@@ -129,12 +199,23 @@ export const useSessionStore = create<SessionState>((set, get) => {
             transportPath: state.activePeer?.transportPath ?? 'unknown',
             fingerprint,
             fingerprintVerified: false,
-            connectedAt: new Date().toISOString(),
+            connectedAt: state.activePeer?.connectedAt ?? new Date().toISOString(),
           },
         }));
         stateMachine.transition('connected');
         useAppStore.getState().setPairingModalOpen(false);
-        notify('success', 'Encrypted peer tunnel ready', `Connected to ${peerLabel}`);
+        void requestWakeLock();
+        stopDataChannelPing();
+        dataChannelPingTimer = window.setInterval(() => {
+          if (connectionManager?.getDataChannelState() === 'open') {
+            void transferEngine?.sendPeerPing().catch(() => {});
+          }
+        }, 12_000);
+        notify(
+          'success',
+          wasReconnecting ? 'Connection restored' : 'Encrypted peer tunnel ready',
+          wasReconnecting ? `Back online with ${peerLabel}` : `Connected to ${peerLabel}`
+        );
       },
       onSasConfirm: (verified) => {
         set({ remoteSasConfirmed: verified });
@@ -251,6 +332,12 @@ export const useSessionStore = create<SessionState>((set, get) => {
         set({ lastError: err.userMessage });
         notify('error', 'Transfer error', err.userMessage);
       },
+      onPeerPong: () => {
+        if (stateMachine.getState() === 'reconnecting' && get().activePeer) {
+          stateMachine.transition('connected');
+          clearIceRestartTimer();
+        }
+      },
       },
       () => connectionManager?.getMaxSafeMessageSize() ?? 65_536
     );
@@ -274,28 +361,53 @@ export const useSessionStore = create<SessionState>((set, get) => {
         }
       },
       onDataChannelClose: () => {
-        transferEngine?.detachChannel();
+        stopDataChannelPing();
+        // Do not wipe activePeer or receivedFiles on transient tab-switch drops.
+        // Keep the session alive and let auto-reconnect / ICE restart recover it.
         if (get().activePeer) {
-          set({ activePeer: null, incomingOffer: null, isPaused: false });
-          stateMachine.transition('disconnected');
-          notify('info', 'Peer disconnected');
+          if (stateMachine.getState() !== 'reconnecting') {
+            stateMachine.transition('reconnecting');
+          }
+          if (get().mode === 'remote' && currentAuth) {
+            scheduleRemoteRecovery(get().role ?? role);
+          }
         }
       },
       onDataChannelMessage: (data) => {
         void transferEngine?.handleRawMessage(data);
       },
       onConnectionStateChange: (pcState) => {
-        if (pcState === 'connecting') {
-          stateMachine.transition('connecting');
-        } else if (pcState === 'failed') {
-          set({ lastError: 'Direct peer-to-peer connection failed. A TURN relay may be required on this network.' });
-          stateMachine.transition('failed');
-          notify('error', 'Connection failed', 'Strict NAT/firewall blocked direct peer connection.');
-        } else if (pcState === 'disconnected' || pcState === 'closed') {
-          if (get().activePeer) {
-            set({ activePeer: null, incomingOffer: null, isPaused: false });
-            stateMachine.transition('disconnected');
+        if (pcState === 'connected') {
+          clearIceRestartTimer();
+          if (get().activePeer && connectionManager?.getDataChannelState() === 'open') {
+            stateMachine.transition('connected');
           }
+        } else if (pcState === 'connecting') {
+          if (!get().activePeer) {
+            stateMachine.transition('connecting');
+          } else if (stateMachine.getState() !== 'transferring') {
+            stateMachine.transition('reconnecting');
+          }
+        } else if (pcState === 'disconnected') {
+          // WebRTC 'disconnected' is transient (e.g. mobile app switch or brief Wi-Fi blip).
+          // Never tear down the session immediately — switch to reconnecting and attempt ICE restart.
+          if (get().activePeer) {
+            stateMachine.transition('reconnecting');
+            if (get().mode === 'remote' && currentAuth) {
+              scheduleRemoteRecovery(get().role ?? role);
+            }
+          }
+        } else if (pcState === 'failed') {
+          if (get().mode === 'remote' && currentAuth && get().activePeer) {
+            stateMachine.transition('reconnecting');
+            scheduleRemoteRecovery(get().role ?? role, 300);
+          } else {
+            set({ lastError: 'Direct peer-to-peer connection failed. A TURN relay may be required on this network.' });
+            stateMachine.transition('failed');
+            notify('error', 'Connection failed', 'Strict NAT/firewall blocked direct peer connection.');
+          }
+        } else if (pcState === 'closed') {
+          stopDataChannelPing();
         }
       },
       onTransportPathChange: (path: TransportPathType) => {
@@ -306,11 +418,54 @@ export const useSessionStore = create<SessionState>((set, get) => {
     });
   };
 
+  const triggerRemoteIceRestart = async () => {
+    if (!currentAuth || !connectionManager || get().mode !== 'remote') return;
+    if (!signaling.isOpen()) {
+      signaling.reconnectNow();
+      return;
+    }
+    const now = Date.now();
+    if (now - lastIceRestartAt < 2500) return;
+    lastIceRestartAt = now;
+
+    if (get().role === 'host') {
+      try {
+        const offer = await connectionManager.restartIceAndCreateOffer();
+        if (offer.sdp) {
+          signaling.send({ type: 'offer', sdp: offer.sdp });
+        }
+      } catch {
+        // Will retry on next reconnect / visibility resume
+      }
+    } else if (get().role === 'guest') {
+      signaling.send({ type: 'reconnect-request' });
+    }
+  };
+
+  const scheduleRemoteRecovery = (role: 'host' | 'guest', delayMs = 2500) => {
+    clearIceRestartTimer();
+    if (role !== 'host' && role !== 'guest') return;
+    iceRestartTimer = window.setTimeout(() => {
+      iceRestartTimer = null;
+      const dcState = connectionManager?.getDataChannelState();
+      const iceState = connectionManager?.getIceConnectionState();
+      if (dcState === 'open' && (iceState === 'connected' || iceState === 'completed')) {
+        if (get().activePeer && stateMachine.getState() === 'reconnecting') {
+          stateMachine.transition('connected');
+        }
+        return;
+      }
+      void triggerRemoteIceRestart();
+    }, delayMs);
+  };
+
   const cleanupSignalingListeners = () => {
     unsubSignalMsg?.();
     unsubSignalMsg = null;
     unsubSignalClose?.();
     unsubSignalClose = null;
+    unsubSignalReconnect?.();
+    unsubSignalReconnect = null;
   };
 
   const attachRemoteSignalingListeners = (role: 'host' | 'guest') => {
@@ -320,7 +475,18 @@ export const useSessionStore = create<SessionState>((set, get) => {
       try {
         if (msg.type === 'peer-joined' && role === 'host') {
           const sid = currentAuth?.sessionId ?? get().sessionId;
-          if (!sid || offerSentForSessionId === sid) return;
+          if (!sid) return;
+          if (offerSentForSessionId === sid) {
+            // Peer returned after switching apps/tabs — only renegotiate if P2P link isn't healthy
+            const dcOpen = connectionManager?.getDataChannelState() === 'open';
+            const iceState = connectionManager?.getIceConnectionState();
+            if (!dcOpen || iceState === 'failed' || iceState === 'disconnected' || iceState === 'closed') {
+              void triggerRemoteIceRestart();
+            } else {
+              void transferEngine?.sendPeerPing().catch(() => {});
+            }
+            return;
+          }
           offerSentForSessionId = sid;
           stateMachine.transition('negotiating');
           if (!connectionManager) return;
@@ -328,8 +494,20 @@ export const useSessionStore = create<SessionState>((set, get) => {
           if (offer.sdp) {
             signaling.send({ type: 'offer', sdp: offer.sdp });
           }
+        } else if (msg.type === 'reconnect-request' && role === 'host') {
+          const dcOpen = connectionManager?.getDataChannelState() === 'open';
+          const iceState = connectionManager?.getIceConnectionState();
+          if (!dcOpen || iceState !== 'connected') {
+            void triggerRemoteIceRestart();
+          } else {
+            void transferEngine?.sendPeerPing().catch(() => {});
+          }
         } else if (msg.type === 'offer' && role === 'guest') {
-          stateMachine.transition('negotiating');
+          if (!get().activePeer) {
+            stateMachine.transition('negotiating');
+          } else {
+            stateMachine.transition('reconnecting');
+          }
           if (!connectionManager) return;
           const answer = await connectionManager.handleOfferAndCreateAnswer(msg.sdp);
           if (answer.sdp) {
@@ -337,31 +515,63 @@ export const useSessionStore = create<SessionState>((set, get) => {
           }
         } else if (msg.type === 'answer' && role === 'host') {
           if (!connectionManager) return;
-          await connectionManager.handleAnswer(msg.sdp);
-          stateMachine.transition('connecting');
+          const applied = await connectionManager.handleAnswer(msg.sdp);
+          if (applied && !get().activePeer) {
+            stateMachine.transition('connecting');
+          }
         } else if (msg.type === 'ice-candidate') {
           await connectionManager?.addIceCandidate(msg.candidate);
-        } else if (msg.type === 'peer-disconnected' || msg.type === 'terminate') {
-          if (get().activePeer || stateMachine.getState() === 'negotiating') {
+        } else if (msg.type === 'peer-disconnected') {
+          // Transient drop (e.g. peer switched to another app on mobile).
+          // Keep the session, encryption keys, and activePeer alive until peer returns or explicitly terminates.
+          if (get().activePeer && connectionManager?.getDataChannelState() !== 'open') {
+            stateMachine.transition('reconnecting');
+          }
+        } else if (msg.type === 'terminate') {
+          if (get().activePeer || stateMachine.getState() === 'negotiating' || stateMachine.getState() === 'reconnecting') {
             get().disconnectSession(true);
-            notify('info', 'Peer disconnected', 'The remote session ended.');
+            notify('info', 'Peer disconnected', 'The other device ended the session.');
           }
         } else if (msg.type === 'error') {
+          if (msg.code === 'SESSION_EXPIRED' || msg.code === 'AUTH_FAILED') {
+            if (!get().activePeer || connectionManager?.getDataChannelState() !== 'open') {
+              set({ lastError: msg.message });
+              notify('error', 'Session expired', msg.message);
+            }
+            return;
+          }
           set({ lastError: msg.message });
           notify('error', 'Signaling error', msg.message);
         }
       } catch (err) {
         const userErr = toUserFacingError(err);
         set({ lastError: userErr.userMessage });
-        stateMachine.transition('failed');
+        if (!get().activePeer) {
+          stateMachine.transition('failed');
+        }
         notify('error', 'Negotiation failed', userErr.userMessage);
       }
     });
 
     unsubSignalClose = signaling.onClose(() => {
-      // Keep active direct P2P DataChannel alive even if signaling WS drops after connect
-      if (!get().activePeer && stateMachine.getState() !== 'idle') {
-        stateMachine.transition('disconnected');
+      // Keep active direct P2P DataChannel & session alive; SignalingService auto-reconnects in the background.
+      if (get().activePeer && connectionManager?.getDataChannelState() !== 'open') {
+        stateMachine.transition('reconnecting');
+      }
+    });
+
+    unsubSignalReconnect = signaling.onReconnect(() => {
+      // Signaling WS recovered after tab/app switch — verify P2P link and trigger ICE restart if needed.
+      if (!get().activePeer) return;
+      const dcOpen = connectionManager?.getDataChannelState() === 'open';
+      const iceState = connectionManager?.getIceConnectionState();
+      if (dcOpen && (iceState === 'connected' || iceState === 'completed')) {
+        void transferEngine?.sendPeerPing().catch(() => {});
+        if (stateMachine.getState() === 'reconnecting') {
+          stateMachine.transition('connected');
+        }
+      } else {
+        void triggerRemoteIceRestart();
       }
     });
   };
@@ -412,6 +622,12 @@ export const useSessionStore = create<SessionState>((set, get) => {
         attachRemoteSignalingListeners('host');
 
         await signaling.connect(currentAuth);
+        saveSessionAuthToTab({
+          ...currentAuth,
+          role: 'host',
+          mode: 'remote',
+          pairingCode: created.pairingCode,
+        });
 
         const qrPayload = JSON.stringify({
           app: 'directdrop',
@@ -466,6 +682,12 @@ export const useSessionStore = create<SessionState>((set, get) => {
         attachRemoteSignalingListeners('guest');
 
         await signaling.connect(currentAuth);
+        saveSessionAuthToTab({
+          ...currentAuth,
+          role: 'guest',
+          mode: 'remote',
+          pairingCode: cleaned,
+        });
 
         set({
           sessionId: joined.sessionId,
@@ -725,6 +947,10 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
     disconnectSession: (silent = false) => {
       clearOfflineWatchdog();
+      clearIceRestartTimer();
+      stopDataChannelPing();
+      releaseWakeLock();
+      clearSessionAuthFromTab();
       cleanupSignalingListeners();
       signaling.sendTerminate();
       signaling.disconnect();
@@ -735,6 +961,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
       encryption.reset();
       currentAuth = null;
       offerSentForSessionId = null;
+      lastIceRestartAt = 0;
 
       set({
         role: null,
@@ -755,6 +982,48 @@ export const useSessionStore = create<SessionState>((set, get) => {
       if (!silent) {
         notify('info', 'Session closed', 'Temporary pairing keys cleared from memory.');
       }
+    },
+
+    initLifecycleListeners: () => {
+      const handleWake = () => {
+        if (document.visibilityState === 'hidden') return;
+        const state = get();
+        if (state.activePeer || state.machineState === 'transferring' || state.machineState === 'reconnecting') {
+          void requestWakeLock();
+        }
+        if (state.mode === 'remote' && currentAuth) {
+          signaling.reconnectNow();
+        }
+        if (state.activePeer && connectionManager) {
+          const dcOpen = connectionManager.getDataChannelState() === 'open';
+          const iceState = connectionManager.getIceConnectionState();
+          if (dcOpen && (iceState === 'connected' || iceState === 'completed')) {
+            void transferEngine?.sendPeerPing().catch(() => {});
+            if (stateMachine.getState() === 'reconnecting') {
+              stateMachine.transition('connected');
+            }
+          } else if (state.mode === 'remote' && currentAuth) {
+            stateMachine.transition('reconnecting');
+            scheduleRemoteRecovery(state.role ?? 'host', 600);
+          } else {
+            stateMachine.transition('reconnecting');
+          }
+        }
+      };
+
+      const onVisibilityChange = () => handleWake();
+      const onOnline = () => handleWake();
+      const onPageShow = () => handleWake();
+
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      window.addEventListener('online', onOnline);
+      window.addEventListener('pageshow', onPageShow);
+
+      return () => {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+        window.removeEventListener('online', onOnline);
+        window.removeEventListener('pageshow', onPageShow);
+      };
     },
   };
 });

@@ -45,6 +45,7 @@ export const wsIncomingMessageSchema = z.discriminatedUnion('type', [
   wsIceCandidateMessageSchema,
   z.object({ type: z.literal('connection-request') }),
   z.object({ type: z.literal('connection-reject') }),
+  z.object({ type: z.literal('reconnect-request') }),
   z.object({ type: z.literal('terminate') }),
   z.object({ type: z.literal('ping') }),
 ]);

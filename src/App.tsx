@@ -14,6 +14,7 @@ import { ReceiveFiles } from './pages/ReceiveFiles';
 import { SendFiles } from './pages/SendFiles';
 import { Settings } from './pages/Settings';
 import { useAppStore } from './stores/useAppStore';
+import { useSessionStore } from './stores/useSessionStore';
 
 export default function App() {
   const activePage = useAppStore((s) => s.activePage);
@@ -50,6 +51,11 @@ export default function App() {
     onOpenPairing: () => setPairingModalOpen(true),
     onOpenHelp: () => setHelpModalOpen(true),
   });
+
+  // Keep peer connection alive across mobile app / browser tab switches
+  useEffect(() => {
+    return useSessionStore.getState().initLifecycleListeners();
+  }, []);
 
   const renderPage = () => {
     switch (activePage) {

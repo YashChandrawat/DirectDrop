@@ -1,15 +1,22 @@
 export interface WritableReceiverHandle {
   mode: 'opfs' | 'memory';
   writeChunk(chunk: Uint8Array): Promise<void>;
-  finalize(mimeType: string): Promise<{ blob: Blob; downloadUrl: string; cleanup: () => void }>;
+  finalize(mimeType: string, fileName?: string): Promise<{
+    blob: Blob;
+    file?: File;
+    downloadUrl: string;
+    cleanup: () => void;
+  }>;
   abort(): Promise<void>;
 }
 
+const MAX_EAGER_MATERIALIZE_BYTES = 150 * 1024 * 1024; // 150 MiB
+
 /**
  * Uses the Origin Private File System (OPFS) when supported to avoid holding
- * large received files entirely in JS heap memory; falls back to Blob chunks.
- * IMPORTANT: The temporary OPFS file must stay alive until the returned
- * cleanup() runs, because File/Blob references read from it lazily at download time.
+ * large received files entirely in JS heap memory during streaming; falls back to Blob chunks.
+ * For files <= 150 MiB, finalize() materializes a standalone Blob/File so iOS Safari
+ * (Share Sheet -> Save to Files) and Android Chrome downloads work reliably and synchronously.
  */
 export async function createReceiverStorageHandle(
   fileId: string,
@@ -30,10 +37,26 @@ export async function createReceiverStorageHandle(
           new Uint8Array(copy).set(chunk);
           await writable.write(copy);
         },
-        async finalize(mimeType: string) {
+        async finalize(mimeType: string, originalName?: string) {
           await writable.close();
           const storedFile = await fileHandle.getFile();
-          const blob = new Blob([storedFile], { type: mimeType || 'application/octet-stream' });
+          const effectiveType = mimeType || 'application/octet-stream';
+          const resolvedName = originalName || fileName;
+
+          if (storedFile.size <= MAX_EAGER_MATERIALIZE_BYTES) {
+            const bytes = await storedFile.arrayBuffer();
+            const blob = new Blob([bytes], { type: effectiveType });
+            const file = new File([blob], resolvedName, { type: effectiveType });
+            const downloadUrl = URL.createObjectURL(blob);
+            // Safe to delete temp OPFS file now because blob holds its own copy in memory.
+            void root.removeEntry(safeName).catch(() => {});
+            const cleanup = () => {
+              URL.revokeObjectURL(downloadUrl);
+            };
+            return { blob, file, downloadUrl, cleanup };
+          }
+
+          const blob = new Blob([storedFile], { type: effectiveType });
           const downloadUrl = URL.createObjectURL(blob);
           const cleanup = () => {
             URL.revokeObjectURL(downloadUrl);
@@ -59,14 +82,20 @@ export async function createReceiverStorageHandle(
       new Uint8Array(copy).set(chunk);
       chunks.push(copy);
     },
-    async finalize(mimeType: string) {
-      const blob = new Blob(chunks, { type: mimeType || 'application/octet-stream' });
+    async finalize(mimeType: string, originalName?: string) {
+      const effectiveType = mimeType || 'application/octet-stream';
+      const resolvedName = originalName || fileName;
+      const blob = new Blob(chunks, { type: effectiveType });
+      const file =
+        blob.size <= MAX_EAGER_MATERIALIZE_BYTES
+          ? new File([blob], resolvedName, { type: effectiveType })
+          : undefined;
       const downloadUrl = URL.createObjectURL(blob);
       chunks.length = 0;
       const cleanup = () => {
         URL.revokeObjectURL(downloadUrl);
       };
-      return { blob, downloadUrl, cleanup };
+      return { blob, file, downloadUrl, cleanup };
     },
     async abort() {
       chunks.length = 0;

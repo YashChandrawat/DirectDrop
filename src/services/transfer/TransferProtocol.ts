@@ -65,6 +65,14 @@ export const controlMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('transfer-cancel'),
     transferId: z.string().min(4).max(64),
   }),
+  z.object({
+    type: z.literal('peer-ping'),
+    ts: z.number(),
+  }),
+  z.object({
+    type: z.literal('peer-pong'),
+    ts: z.number(),
+  }),
 ]);
 
 export type TransferControlMessage = z.infer<typeof controlMessageSchema>;

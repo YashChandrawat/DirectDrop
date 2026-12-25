@@ -44,6 +44,7 @@ export interface ISessionStore {
   verifyPeerToken(sessionId: string, peerId: string, authToken: string): Promise<SessionPeer | null>;
   getSession(sessionId: string): Promise<SignalingSession | null>;
   setPeerConnected(sessionId: string, peerId: string, connected: boolean): Promise<void>;
+  touchSession(sessionId: string, ttlMs: number): Promise<void>;
   terminateSession(sessionId: string): Promise<void>;
   pruneExpired(): Promise<number>;
   countActive(): Promise<number>;
@@ -232,6 +233,16 @@ export class InMemorySessionStore implements ISessionStore {
       session.host.connected = connected;
     } else if (session.guest && session.guest.peerId === peerId) {
       session.guest.connected = connected;
+    }
+  }
+
+  async touchSession(sessionId: string, ttlMs: number): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    const minActiveTtl = Math.max(ttlMs, 15 * 60_000); // At least 15m rolling window while tab stays open
+    const nextExpiry = Date.now() + minActiveTtl;
+    if (nextExpiry > session.expiresAt) {
+      session.expiresAt = nextExpiry;
     }
   }
 

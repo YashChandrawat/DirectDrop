@@ -18,6 +18,7 @@ export type ConnectionMachineState =
   | 'negotiating'
   | 'connecting'
   | 'connected'
+  | 'reconnecting'
   | 'transferring'
   | 'paused'
   | 'verifying'
@@ -100,6 +101,8 @@ export interface ReceivedFileArtifact {
   sha256: string;
   verified: boolean;
   downloadUrl: string;
+  blob?: Blob;
+  file?: File;
   receivedAt: string;
   cleanup?: () => void;
 }
