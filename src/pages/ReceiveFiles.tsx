@@ -1,6 +1,8 @@
 import {
+  AlertTriangle,
   Check,
   Download,
+  ExternalLink,
   FileDown,
   Link2,
   Share,
@@ -19,9 +21,12 @@ import { useSessionStore } from '../stores/useSessionStore';
 import { useToastStore } from '../stores/useToastStore';
 import type { ReceivedFileArtifact } from '../types';
 import {
+  canPreviewInline,
   canShareArtifacts,
+  isInAppBrowser,
   isIosDevice,
   isMobileDevice,
+  sanitizeDownloadName,
   saveArtifactToDownloads,
   shareArtifactsToDevice,
 } from '../utils/download';
@@ -45,6 +50,7 @@ export function ReceiveFiles() {
 
   const onIos = useMemo(() => isIosDevice(), []);
   const onMobile = useMemo(() => isMobileDevice(), []);
+  const inAppBrowser = useMemo(() => isInAppBrowser(), []);
   const canShareAll = useMemo(
     () => onMobile && receivedFiles.length > 1 && canShareArtifacts(receivedFiles),
     [onMobile, receivedFiles]
@@ -62,28 +68,9 @@ export function ReceiveFiles() {
         pushToast({
           type: 'error',
           title: 'Could not save file',
-          description: 'Please ask the sender to resend this file.',
+          description: 'Please open this page in Chrome or Safari and try again.',
         });
       }
-    }
-  };
-
-  const handleDirectDownload = (file: ReceivedFileArtifact) => {
-    const ok = saveArtifactToDownloads(file);
-    if (!ok) {
-      pushToast({
-        type: 'error',
-        title: 'Could not download file',
-        description: 'Please ask the sender to resend this file.',
-      });
-      return;
-    }
-    if (onIos) {
-      pushToast({
-        type: 'info',
-        title: 'Download started',
-        description: 'Tip: Use "Save to Files" to pick "On My iPhone" instead of iCloud Drive.',
-      });
     }
   };
 
@@ -227,6 +214,15 @@ export function ReceiveFiles() {
           ) : null}
         </div>
 
+        {inAppBrowser && receivedFiles.length > 0 ? (
+          <div className="mt-3 flex items-start gap-2 text-xs text-accent-warning bg-accent-warning/10 border border-accent-warning/25 rounded-xl px-3.5 py-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <p>
+              You opened DirectDrop inside an in-app browser, which often blocks file downloads on Android. Tap the menu icon (<strong>⋮</strong>) and choose <strong>Open in Chrome</strong> (or <strong>Open in Browser</strong>).
+            </p>
+          </div>
+        ) : null}
+
         {onIos && receivedFiles.length > 0 ? (
           <p className="mt-3 text-xs text-content-secondary bg-surface-elevated/60 rounded-xl px-3.5 py-2.5">
             iPhone &amp; iPad tip: Tap <strong className="text-content-primary">Save to Files</strong>, then choose{' '}
@@ -238,6 +234,8 @@ export function ReceiveFiles() {
           <div className="divide-y divide-border-subtle pt-1">
             {receivedFiles.map((file) => {
               const showMobileShare = onMobile && canShareArtifacts([file]);
+              const safeName = sanitizeDownloadName(file.name);
+              const previewable = canPreviewInline(file.mimeType);
               return (
                 <div key={file.fileId} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="min-w-0 space-y-1">
@@ -252,34 +250,51 @@ export function ReceiveFiles() {
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     {showMobileShare ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void handleSaveToFiles(file)}
-                          className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent-cyan text-[#061318] text-xs font-semibold hover:brightness-105 transition whitespace-nowrap cursor-pointer"
-                        >
-                          <Share className="h-3.5 w-3.5" />
-                          <span>Save to Files</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDirectDownload(file)}
-                          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-border-subtle bg-surface-elevated text-content-primary text-xs font-medium hover:bg-surface-hover transition whitespace-nowrap cursor-pointer"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          <span>Download</span>
-                        </button>
-                      </>
-                    ) : (
                       <button
                         type="button"
-                        onClick={() => handleDirectDownload(file)}
+                        onClick={() => void handleSaveToFiles(file)}
                         className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent-cyan text-[#061318] text-xs font-semibold hover:brightness-105 transition whitespace-nowrap cursor-pointer"
                       >
-                        <Download className="h-3.5 w-3.5" />
-                        <span>Save File</span>
+                        <Share className="h-3.5 w-3.5" />
+                        <span>Save to Files</span>
                       </button>
-                    )}
+                    ) : null}
+
+                    {/* Real anchor tag works natively in Android Chrome, Samsung Internet, and Desktop */}
+                    <a
+                      href={file.downloadUrl}
+                      download={safeName}
+                      onClick={() => {
+                        if (onIos && !showMobileShare) {
+                          pushToast({
+                            type: 'info',
+                            title: 'Download started',
+                            description: 'Check Safari Downloads (or iOS Settings → Safari → Downloads → On My iPhone).',
+                          });
+                        }
+                      }}
+                      className={
+                        showMobileShare
+                          ? 'inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-border-subtle bg-surface-elevated text-content-primary text-xs font-medium hover:bg-surface-hover transition whitespace-nowrap'
+                          : 'inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-accent-cyan text-[#061318] text-xs font-semibold hover:brightness-105 transition whitespace-nowrap'
+                      }
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>{showMobileShare ? 'Download' : 'Save File'}</span>
+                    </a>
+
+                    {onMobile && previewable ? (
+                      <a
+                        href={file.downloadUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-border-subtle bg-surface-elevated text-content-secondary text-xs font-medium hover:text-content-primary transition whitespace-nowrap"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        <span>Open</span>
+                      </a>
+                    ) : null}
+
                     <button
                       type="button"
                       onClick={() => removeReceivedArtifact(file.fileId)}

@@ -1,21 +1,17 @@
-import "dotenv/config";
-import fs from "node:fs";
-import http from "node:http";
-import path from "node:path";
-import express, {
-  type NextFunction,
-  type Request,
-  type Response,
-} from "express";
-import { WebSocket, WebSocketServer } from "ws";
-import { loadServerConfig } from "./server/config.ts";
+import 'dotenv/config';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { WebSocket, WebSocketServer } from 'ws';
+import { loadServerConfig } from './server/config.ts';
 import {
   joinSessionBodySchema,
   turnCredentialsBodySchema,
   wsIncomingMessageSchema,
-} from "./server/schemas.ts";
-import { InMemorySessionStore, type PeerRole } from "./server/sessionStore.ts";
-import { generateTurnIceServers } from "./server/turnCredentials.ts";
+} from './server/schemas.ts';
+import { InMemorySessionStore, type PeerRole } from './server/sessionStore.ts';
+import { generateTurnIceServers } from './server/turnCredentials.ts';
 
 interface SocketContext {
   socket: WebSocket;
@@ -50,11 +46,11 @@ const counters = {
 };
 
 function getClientIp(req: http.IncomingMessage): string {
-  const forwarded = req.headers["x-forwarded-for"];
-  if (typeof forwarded === "string" && forwarded.length > 0) {
-    return forwarded.split(",")[0].trim();
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.length > 0) {
+    return forwarded.split(',')[0].trim();
   }
-  return req.socket.remoteAddress ?? "unknown";
+  return req.socket.remoteAddress ?? 'unknown';
 }
 
 function isOriginAllowed(req: http.IncomingMessage): boolean {
@@ -72,19 +68,19 @@ function isOriginAllowed(req: http.IncomingMessage): boolean {
     return false;
   }
 
-  const forwardedHost = req.headers["x-forwarded-host"];
+  const forwardedHost = req.headers['x-forwarded-host'];
   const hostHeader =
-    (typeof forwardedHost === "string" && forwardedHost.split(",")[0].trim()) ||
+    (typeof forwardedHost === 'string' && forwardedHost.split(',')[0].trim()) ||
     req.headers.host ||
-    "";
+    '';
 
   if (hostHeader && originUrl.host === hostHeader) {
     return true;
   }
 
-  if (config.NODE_ENV !== "production") {
+  if (config.NODE_ENV !== 'production') {
     const h = originUrl.hostname;
-    if (h === "localhost" || h === "127.0.0.1" || h === "[::1]") {
+    if (h === 'localhost' || h === '127.0.0.1' || h === '[::1]') {
       return true;
     }
   }
@@ -92,11 +88,7 @@ function isOriginAllowed(req: http.IncomingMessage): boolean {
   return false;
 }
 
-function checkIpRateLimit(
-  ip: string,
-  limit: number,
-  windowMs: number,
-): boolean {
+function checkIpRateLimit(ip: string, limit: number, windowMs: number): boolean {
   const now = Date.now();
   const bucket = ipBuckets.get(ip);
   if (!bucket || bucket.resetAt <= now) {
@@ -120,163 +112,117 @@ function socketKey(sessionId: string, peerId: string): string {
   return `${sessionId}:${peerId}`;
 }
 
-app.set("trust proxy", 1);
-app.disable("x-powered-by");
-app.use(express.json({ limit: "16kb" }));
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+app.use(express.json({ limit: '16kb' }));
 
 // Security headers for app responses
 app.use((_req, res, next) => {
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Referrer-Policy", "no-referrer");
-  res.setHeader(
-    "Permissions-Policy",
-    "camera=(self), microphone=(), geolocation=()",
-  );
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
   next();
 });
 
 // Origin & CORS guard for API routes
-app.use("/api", (req, res, next) => {
+app.use('/api', (req, res, next) => {
   const origin = req.headers.origin;
   if (origin) {
     if (!isOriginAllowed(req)) {
-      res
-        .status(403)
-        .json({
-          error: "ORIGIN_NOT_ALLOWED",
-          message: "Request origin is not permitted.",
-        });
+      res.status(403).json({ error: 'ORIGIN_NOT_ALLOWED', message: 'Request origin is not permitted.' });
       return;
     }
-    res.setHeader("Access-Control-Allow-Origin", origin);
-    res.setHeader("Vary", "Origin");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   }
-  if (req.method === "OPTIONS") {
+  if (req.method === 'OPTIONS') {
     res.status(204).end();
     return;
   }
   const ip = getClientIp(req);
   if (!checkIpRateLimit(ip, config.RATE_LIMIT_MAX_PER_MIN, 60_000)) {
-    res
-      .status(429)
-      .json({
-        error: "RATE_LIMITED",
-        message: "Too many requests. Please wait a moment.",
-      });
+    res.status(429).json({ error: 'RATE_LIMITED', message: 'Too many requests. Please wait a moment.' });
     return;
   }
   next();
 });
 
-app.get("/health", async (_req: Request, res: Response) => {
+app.get('/health', async (_req: Request, res: Response) => {
   try {
     const activeSessions = await sessionStore.countActive();
     res.json({
-      status: "ok",
+      status: 'ok',
       version: config.APP_VERSION,
       activeSessions,
       connectedSockets: connectedSockets.size,
-      turnConfigured:
-        config.turnUrls.length > 0 && config.TURN_SHARED_SECRET.length > 0,
+      turnConfigured: config.turnUrls.length > 0 && config.TURN_SHARED_SECRET.length > 0,
       counters,
     });
   } catch {
-    res.status(500).json({ status: "error" });
+    res.status(500).json({ status: 'error' });
   }
 });
 
-app.post("/api/sessions", async (_req: Request, res: Response) => {
+app.post('/api/sessions', async (_req: Request, res: Response) => {
   try {
     const created = await sessionStore.createSession(config.SESSION_TTL_MS);
     counters.sessionsCreated += 1;
     res.status(201).json(created);
   } catch (err) {
-    if (err instanceof Error && err.message === "SESSION_CAPACITY_REACHED") {
-      res
-        .status(503)
-        .json({
-          error: "SESSION_CAPACITY_REACHED",
-          message: "Server is at capacity. Try again shortly.",
-        });
+    if (err instanceof Error && err.message === 'SESSION_CAPACITY_REACHED') {
+      res.status(503).json({ error: 'SESSION_CAPACITY_REACHED', message: 'Server is at capacity. Try again shortly.' });
       return;
     }
-    res
-      .status(500)
-      .json({ error: "INTERNAL_ERROR", message: "Unable to create session." });
+    res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Unable to create session.' });
   }
 });
 
-app.post("/api/sessions/join", async (req: Request, res: Response) => {
+app.post('/api/sessions/join', async (req: Request, res: Response) => {
   const parsed = joinSessionBodySchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
-      error: "INVALID_REQUEST",
-      message: "Please enter a valid 6-digit pairing code.",
+      error: 'INVALID_REQUEST',
+      message: 'Please enter a valid 6-digit pairing code.',
     });
     return;
   }
 
   try {
     const joined = parsed.data.sessionId
-      ? await sessionStore.joinWithPairingCode(
-          parsed.data.sessionId,
-          parsed.data.pairingCode,
-        )
+      ? await sessionStore.joinWithPairingCode(parsed.data.sessionId, parsed.data.pairingCode)
       : await sessionStore.joinByCodeOnly(parsed.data.pairingCode);
 
     counters.sessionsJoined += 1;
 
     res.status(200).json(joined);
   } catch (err) {
-    const code = err instanceof Error ? err.message : "JOIN_FAILED";
-    if (code === "SESSION_EXPIRED_OR_NOT_FOUND") {
-      res
-        .status(404)
-        .json({
-          error: code,
-          message: "No active session found for that pairing code.",
-        });
+    const code = err instanceof Error ? err.message : 'JOIN_FAILED';
+    if (code === 'SESSION_EXPIRED_OR_NOT_FOUND') {
+      res.status(404).json({ error: code, message: 'No active session found for that pairing code.' });
       return;
     }
-    if (code === "SESSION_LOCKED") {
-      res
-        .status(423)
-        .json({
-          error: code,
-          message: "Session locked after too many failed attempts.",
-        });
+    if (code === 'SESSION_LOCKED') {
+      res.status(423).json({ error: code, message: 'Session locked after too many failed attempts.' });
       return;
     }
-    if (code === "SESSION_ALREADY_PAIRED") {
-      res
-        .status(409)
-        .json({
-          error: code,
-          message: "This pairing session already has two connected devices.",
-        });
+    if (code === 'SESSION_ALREADY_PAIRED') {
+      res.status(409).json({ error: code, message: 'This pairing session already has two connected devices.' });
       return;
     }
-    if (code === "INVALID_PAIRING_CODE") {
-      res.status(403).json({ error: code, message: "Incorrect pairing code." });
+    if (code === 'INVALID_PAIRING_CODE') {
+      res.status(403).json({ error: code, message: 'Incorrect pairing code.' });
       return;
     }
-    res
-      .status(500)
-      .json({ error: "INTERNAL_ERROR", message: "Unable to join session." });
+    res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Unable to join session.' });
   }
 });
 
-app.post("/api/turn-credentials", async (req: Request, res: Response) => {
+app.post('/api/turn-credentials', async (req: Request, res: Response) => {
   const parsed = turnCredentialsBodySchema.safeParse(req.body);
   if (!parsed.success) {
-    res
-      .status(400)
-      .json({
-        error: "INVALID_REQUEST",
-        message: "Missing or invalid session credentials.",
-      });
+    res.status(400).json({ error: 'INVALID_REQUEST', message: 'Missing or invalid session credentials.' });
     return;
   }
 
@@ -284,15 +230,10 @@ app.post("/api/turn-credentials", async (req: Request, res: Response) => {
     const peer = await sessionStore.verifyPeerToken(
       parsed.data.sessionId,
       parsed.data.peerId,
-      parsed.data.authToken,
+      parsed.data.authToken
     );
     if (!peer) {
-      res
-        .status(401)
-        .json({
-          error: "UNAUTHORIZED",
-          message: "Invalid or expired session token.",
-        });
+      res.status(401).json({ error: 'UNAUTHORIZED', message: 'Invalid or expired session token.' });
       return;
     }
 
@@ -306,12 +247,7 @@ app.post("/api/turn-credentials", async (req: Request, res: Response) => {
     counters.turnIssued += 1;
     res.json(response);
   } catch {
-    res
-      .status(500)
-      .json({
-        error: "INTERNAL_ERROR",
-        message: "Unable to issue ICE configuration.",
-      });
+    res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Unable to issue ICE configuration.' });
   }
 });
 
@@ -320,43 +256,34 @@ const wss = new WebSocketServer({
   maxPayload: config.MAX_WS_PAYLOAD_BYTES,
 });
 
-server.on("upgrade", (req, socket, head) => {
-  const url = new URL(
-    req.url ?? "/",
-    `http://${req.headers.host ?? "localhost"}`,
-  );
-  if (url.pathname !== "/ws") {
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+  if (url.pathname !== '/ws') {
     // Allow Vite / other dev handlers if any, otherwise ignore non-/ws upgrades
     return;
   }
 
   if (!isOriginAllowed(req)) {
     counters.wsRejected += 1;
-    socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
     socket.destroy();
     return;
   }
 
   const ip = getClientIp(req);
-  if (
-    !checkIpRateLimit(
-      `ws:${ip}`,
-      Math.max(30, config.RATE_LIMIT_MAX_PER_MIN),
-      60_000,
-    )
-  ) {
+  if (!checkIpRateLimit(`ws:${ip}`, Math.max(30, config.RATE_LIMIT_MAX_PER_MIN), 60_000)) {
     counters.wsRejected += 1;
-    socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n");
+    socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
     socket.destroy();
     return;
   }
 
   wss.handleUpgrade(req, socket, head, (ws) => {
-    wss.emit("connection", ws, req);
+    wss.emit('connection', ws, req);
   });
 });
 
-wss.on("connection", (socket: WebSocket) => {
+wss.on('connection', (socket: WebSocket) => {
   const ctx: SocketContext = {
     socket,
     sessionId: null,
@@ -368,7 +295,7 @@ wss.on("connection", (socket: WebSocket) => {
     missedPongs: 0,
   };
 
-  socket.on("pong", () => {
+  socket.on('pong', () => {
     ctx.missedPongs = 0;
     if (ctx.authenticated && ctx.sessionId) {
       void sessionStore.touchSession(ctx.sessionId, config.SESSION_TTL_MS);
@@ -396,12 +323,8 @@ wss.on("connection", (socket: WebSocket) => {
 
   ctx.authTimer = setTimeout(() => {
     if (!ctx.authenticated) {
-      sendJson(socket, {
-        type: "error",
-        code: "AUTH_TIMEOUT",
-        message: "Authentication timed out.",
-      });
-      socket.close(4001, "Auth timeout");
+      sendJson(socket, { type: 'error', code: 'AUTH_TIMEOUT', message: 'Authentication timed out.' });
+      socket.close(4001, 'Auth timeout');
     }
   }, 8_000);
 
@@ -433,83 +356,53 @@ wss.on("connection", (socket: WebSocket) => {
     await sessionStore.setPeerConnected(ctx.sessionId, ctx.peerId, false);
     const session = await sessionStore.getSession(ctx.sessionId);
     if (!session) return;
-    const remotePeer = ctx.role === "host" ? session.guest : session.host;
+    const remotePeer = ctx.role === 'host' ? session.guest : session.host;
     if (remotePeer) {
-      const remoteWs = connectedSockets.get(
-        socketKey(session.sessionId, remotePeer.peerId),
-      );
+      const remoteWs = connectedSockets.get(socketKey(session.sessionId, remotePeer.peerId));
       if (remoteWs) {
-        sendJson(remoteWs, { type: "peer-disconnected", peerId: ctx.peerId });
+        sendJson(remoteWs, { type: 'peer-disconnected', peerId: ctx.peerId });
       }
     }
   };
 
-  socket.on("message", async (rawData, isBinary) => {
+  socket.on('message', async (rawData, isBinary) => {
     if (isBinary) {
-      sendJson(socket, {
-        type: "error",
-        code: "BINARY_NOT_ALLOWED",
-        message: "Signaling channel accepts JSON only.",
-      });
+      sendJson(socket, { type: 'error', code: 'BINARY_NOT_ALLOWED', message: 'Signaling channel accepts JSON only.' });
       return;
     }
     if (!allowWsMessage()) {
-      sendJson(socket, {
-        type: "error",
-        code: "RATE_LIMITED",
-        message: "Signaling message rate limit exceeded.",
-      });
-      socket.close(4008, "Rate limited");
+      sendJson(socket, { type: 'error', code: 'RATE_LIMITED', message: 'Signaling message rate limit exceeded.' });
+      socket.close(4008, 'Rate limited');
       return;
     }
 
     let decoded: unknown;
     try {
-      decoded = JSON.parse(rawData.toString("utf8"));
+      decoded = JSON.parse(rawData.toString('utf8'));
     } catch {
-      sendJson(socket, {
-        type: "error",
-        code: "INVALID_JSON",
-        message: "Malformed signaling message.",
-      });
+      sendJson(socket, { type: 'error', code: 'INVALID_JSON', message: 'Malformed signaling message.' });
       return;
     }
 
     const parsed = wsIncomingMessageSchema.safeParse(decoded);
     if (!parsed.success) {
-      sendJson(socket, {
-        type: "error",
-        code: "INVALID_MESSAGE",
-        message: "Unsupported signaling message format.",
-      });
+      sendJson(socket, { type: 'error', code: 'INVALID_MESSAGE', message: 'Unsupported signaling message format.' });
       return;
     }
 
     const msg = parsed.data;
 
-    if (msg.type === "auth") {
+    if (msg.type === 'auth') {
       if (ctx.authenticated) {
-        sendJson(socket, {
-          type: "error",
-          code: "ALREADY_AUTHENTICATED",
-          message: "Socket is already authenticated.",
-        });
+        sendJson(socket, { type: 'error', code: 'ALREADY_AUTHENTICATED', message: 'Socket is already authenticated.' });
         return;
       }
 
-      const peer = await sessionStore.verifyPeerToken(
-        msg.sessionId,
-        msg.peerId,
-        msg.authToken,
-      );
+      const peer = await sessionStore.verifyPeerToken(msg.sessionId, msg.peerId, msg.authToken);
       if (!peer) {
         counters.wsRejected += 1;
-        sendJson(socket, {
-          type: "error",
-          code: "AUTH_FAILED",
-          message: "Invalid or expired session token.",
-        });
-        socket.close(4003, "Auth failed");
+        sendJson(socket, { type: 'error', code: 'AUTH_FAILED', message: 'Invalid or expired session token.' });
+        socket.close(4003, 'Auth failed');
         return;
       }
 
@@ -541,19 +434,13 @@ wss.on("connection", (socket: WebSocket) => {
       await sessionStore.touchSession(msg.sessionId, config.SESSION_TTL_MS);
 
       const session = await sessionStore.getSession(msg.sessionId);
-      const remotePeer = session
-        ? peer.role === "host"
-          ? session.guest
-          : session.host
-        : null;
+      const remotePeer = session ? (peer.role === 'host' ? session.guest : session.host) : null;
       const remoteConnected = Boolean(
-        remotePeer &&
-        connectedSockets.get(socketKey(msg.sessionId, remotePeer.peerId))
-          ?.readyState === WebSocket.OPEN,
+        remotePeer && connectedSockets.get(socketKey(msg.sessionId, remotePeer.peerId))?.readyState === WebSocket.OPEN
       );
 
       sendJson(socket, {
-        type: "auth-ok",
+        type: 'auth-ok',
         sessionId: msg.sessionId,
         peerId: peer.peerId,
         role: peer.role,
@@ -562,12 +449,10 @@ wss.on("connection", (socket: WebSocket) => {
       });
 
       if (remotePeer) {
-        const remoteWs = connectedSockets.get(
-          socketKey(msg.sessionId, remotePeer.peerId),
-        );
+        const remoteWs = connectedSockets.get(socketKey(msg.sessionId, remotePeer.peerId));
         if (remoteWs) {
           sendJson(remoteWs, {
-            type: "peer-joined",
+            type: 'peer-joined',
             peerId: peer.peerId,
             role: peer.role,
           });
@@ -577,108 +462,73 @@ wss.on("connection", (socket: WebSocket) => {
     }
 
     if (!ctx.authenticated || !ctx.sessionId || !ctx.peerId || !ctx.role) {
-      sendJson(socket, {
-        type: "error",
-        code: "UNAUTHORIZED",
-        message: "Authenticate before signaling.",
-      });
-      socket.close(4001, "Unauthorized");
+      sendJson(socket, { type: 'error', code: 'UNAUTHORIZED', message: 'Authenticate before signaling.' });
+      socket.close(4001, 'Unauthorized');
       return;
     }
 
-    if (msg.type === "ping") {
+    if (msg.type === 'ping') {
       await sessionStore.touchSession(ctx.sessionId, config.SESSION_TTL_MS);
-      sendJson(socket, { type: "pong", ts: Date.now() });
+      sendJson(socket, { type: 'pong', ts: Date.now() });
       return;
     }
 
     const session = await sessionStore.getSession(ctx.sessionId);
     if (!session) {
-      sendJson(socket, {
-        type: "error",
-        code: "SESSION_EXPIRED",
-        message: "Pairing session expired.",
-      });
-      socket.close(4004, "Session expired");
+      sendJson(socket, { type: 'error', code: 'SESSION_EXPIRED', message: 'Pairing session expired.' });
+      socket.close(4004, 'Session expired');
       return;
     }
     await sessionStore.touchSession(ctx.sessionId, config.SESSION_TTL_MS);
 
-    if (msg.type === "terminate") {
-      const otherPeer = ctx.role === "host" ? session.guest : session.host;
+    if (msg.type === 'terminate') {
+      const otherPeer = ctx.role === 'host' ? session.guest : session.host;
       if (otherPeer) {
-        const otherWs = connectedSockets.get(
-          socketKey(session.sessionId, otherPeer.peerId),
-        );
+        const otherWs = connectedSockets.get(socketKey(session.sessionId, otherPeer.peerId));
         if (otherWs) {
-          sendJson(otherWs, { type: "terminate", fromPeerId: ctx.peerId });
-          otherWs.close(1000, "Session terminated");
+          sendJson(otherWs, { type: 'terminate', fromPeerId: ctx.peerId });
+          otherWs.close(1000, 'Session terminated');
         }
         connectedSockets.delete(socketKey(session.sessionId, otherPeer.peerId));
       }
       connectedSockets.delete(socketKey(session.sessionId, ctx.peerId));
       await sessionStore.terminateSession(session.sessionId);
-      socket.close(1000, "Session terminated");
+      socket.close(1000, 'Session terminated');
       return;
     }
 
-    const targetPeer = ctx.role === "host" ? session.guest : session.host;
+    const targetPeer = ctx.role === 'host' ? session.guest : session.host;
     if (!targetPeer) {
-      sendJson(socket, {
-        type: "error",
-        code: "PEER_NOT_JOINED",
-        message: "Waiting for the other device to join.",
-      });
+      sendJson(socket, { type: 'error', code: 'PEER_NOT_JOINED', message: 'Waiting for the other device to join.' });
       return;
     }
 
-    const targetWs = connectedSockets.get(
-      socketKey(session.sessionId, targetPeer.peerId),
-    );
+    const targetWs = connectedSockets.get(socketKey(session.sessionId, targetPeer.peerId));
     if (!targetWs || targetWs.readyState !== WebSocket.OPEN) {
-      sendJson(socket, {
-        type: "error",
-        code: "PEER_OFFLINE",
-        message: "The other device is not currently connected.",
-      });
+      sendJson(socket, { type: 'error', code: 'PEER_OFFLINE', message: 'The other device is not currently connected.' });
       return;
     }
 
-    if (msg.type === "offer") {
-      sendJson(targetWs, {
-        type: "offer",
-        fromPeerId: ctx.peerId,
-        sdp: msg.sdp,
-      });
-    } else if (msg.type === "answer") {
-      sendJson(targetWs, {
-        type: "answer",
-        fromPeerId: ctx.peerId,
-        sdp: msg.sdp,
-      });
-    } else if (msg.type === "ice-candidate") {
-      sendJson(targetWs, {
-        type: "ice-candidate",
-        fromPeerId: ctx.peerId,
-        candidate: msg.candidate,
-      });
-    } else if (msg.type === "connection-request") {
-      sendJson(targetWs, {
-        type: "connection-request",
-        fromPeerId: ctx.peerId,
-      });
-    } else if (msg.type === "connection-reject") {
-      sendJson(targetWs, { type: "connection-reject", fromPeerId: ctx.peerId });
-    } else if (msg.type === "reconnect-request") {
-      sendJson(targetWs, { type: "reconnect-request", fromPeerId: ctx.peerId });
+    if (msg.type === 'offer') {
+      sendJson(targetWs, { type: 'offer', fromPeerId: ctx.peerId, sdp: msg.sdp });
+    } else if (msg.type === 'answer') {
+      sendJson(targetWs, { type: 'answer', fromPeerId: ctx.peerId, sdp: msg.sdp });
+    } else if (msg.type === 'ice-candidate') {
+      sendJson(targetWs, { type: 'ice-candidate', fromPeerId: ctx.peerId, candidate: msg.candidate });
+    } else if (msg.type === 'connection-request') {
+      sendJson(targetWs, { type: 'connection-request', fromPeerId: ctx.peerId });
+    } else if (msg.type === 'connection-reject') {
+      sendJson(targetWs, { type: 'connection-reject', fromPeerId: ctx.peerId });
+    } else if (msg.type === 'reconnect-request') {
+      sendJson(targetWs, { type: 'reconnect-request', fromPeerId: ctx.peerId });
     }
   });
 
-  socket.on("close", () => {
+  socket.on('close', () => {
     void cleanup();
   });
 
-  socket.on("error", () => {
+  socket.on('error', () => {
     void cleanup();
   });
 });
@@ -696,27 +546,23 @@ const pruneTimer = setInterval(() => {
 pruneTimer.unref();
 
 async function mountFrontend() {
-  if (config.NODE_ENV !== "production") {
-    const { createServer: createViteServer } = await import("vite");
+  if (config.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
-      appType: "spa",
+      appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), "dist");
+    const distDir = path.resolve(process.cwd(), 'dist');
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
-      app.get("*", (req, res, next) => {
-        if (
-          req.path.startsWith("/api") ||
-          req.path === "/ws" ||
-          req.path === "/health"
-        ) {
+      app.get('*', (req, res, next) => {
+        if (req.path.startsWith('/api') || req.path === '/ws' || req.path === '/health') {
           next();
           return;
         }
-        res.sendFile(path.join(distDir, "index.html"));
+        res.sendFile(path.join(distDir, 'index.html'));
       });
     }
   }
@@ -724,40 +570,21 @@ async function mountFrontend() {
 
 // Safe fallback error handler — never leak stack traces or internal details
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
-  if (
-    err &&
-    "type" in err &&
-    (err as { type?: string }).type === "entity.too.large"
-  ) {
-    res
-      .status(413)
-      .json({
-        error: "PAYLOAD_TOO_LARGE",
-        message: "Request payload is too large.",
-      });
+  if (err && 'type' in err && (err as { type?: string }).type === 'entity.too.large') {
+    res.status(413).json({ error: 'PAYLOAD_TOO_LARGE', message: 'Request payload is too large.' });
     return;
   }
-  res
-    .status(500)
-    .json({
-      error: "INTERNAL_ERROR",
-      message: "An unexpected server error occurred.",
-    });
+  res.status(500).json({ error: 'INTERNAL_ERROR', message: 'An unexpected server error occurred.' });
 });
 
 async function start() {
   await mountFrontend();
-  server.listen(config.PORT, "0.0.0.0", () => {
-    console.log(
-      `[DirectDrop] Signaling + app server listening on http://0.0.0.0:${config.PORT} (${config.NODE_ENV})`,
-    );
+  server.listen(config.PORT, '0.0.0.0', () => {
+    console.log(`[DirectDrop] Signaling + app server listening on http://0.0.0.0:${config.PORT} (${config.NODE_ENV})`);
   });
 }
 
 start().catch((err) => {
-  console.error(
-    "[DirectDrop] Failed to start server:",
-    err instanceof Error ? err.message : "Unknown error",
-  );
+  console.error('[DirectDrop] Failed to start server:', err instanceof Error ? err.message : 'Unknown error');
   process.exit(1);
 });
