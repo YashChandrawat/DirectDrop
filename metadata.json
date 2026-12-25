@@ -1,0 +1,6 @@
+{
+  "name": "DirectDrop",
+  "description": "Privacy-first peer-to-peer file transfer with end-to-end encryption, WebRTC DataChannels, and real-time signaling.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

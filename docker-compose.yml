@@ -1,0 +1,24 @@
+services:
+  directdrop:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-}"
+      SESSION_TTL_MS: "300000"
+      STUN_URLS: "stun:stun.l.google.com:19302"
+      TURN_URLS: "${TURN_URLS:-}"
+      TURN_SHARED_SECRET: "${TURN_SHARED_SECRET:-}"
+      TURN_TTL_SECONDS: "300"
+
+  # Optional coturn relay for strict NAT / corporate firewalls
+  # Uncomment and configure coturn/turnserver.conf before enabling
+  # coturn:
+  #   image: coturn/coturn:4.6.2
+  #   restart: unless-stopped
+  #   network_mode: host
+  #   volumes:
+  #     - ./coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro

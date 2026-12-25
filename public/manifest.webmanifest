@@ -1,0 +1,17 @@
+{
+  "name": "DirectDrop",
+  "short_name": "DirectDrop",
+  "description": "Privacy-first peer-to-peer file transfer with end-to-end encryption.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#08090D",
+  "theme_color": "#08090D",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
