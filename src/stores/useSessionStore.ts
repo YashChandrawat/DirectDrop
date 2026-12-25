@@ -15,6 +15,7 @@ import type {
   TransportPathType,
 } from '../types';
 import { toUserFacingError } from '../utils/errors';
+import { buildPairingUrl } from '../utils/pairingLink';
 import { useAppStore } from './useAppStore';
 import { useHistoryStore } from './useHistoryStore';
 import { useToastStore } from './useToastStore';
@@ -629,12 +630,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
           pairingCode: created.pairingCode,
         });
 
-        const qrPayload = JSON.stringify({
-          app: 'directdrop',
-          v: 1,
-          sessionId: created.sessionId,
-          pairingCode: created.pairingCode,
-        });
+        const qrPayload = buildPairingUrl(created.pairingCode, created.sessionId);
 
         set({
           sessionId: created.sessionId,

@@ -1,4 +1,4 @@
-import { Check, ClipboardPaste, Copy, Eye, EyeOff, Globe, Share2, ShieldCheck, ShieldX, Wifi } from 'lucide-react';
+import { Check, ClipboardPaste, Copy, Eye, EyeOff, Globe, Link2, QrCode, Share2, ShieldCheck, ShieldX, Wifi } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useCallback, useEffect, useState } from 'react';
 import { useAppStore } from '../../stores/useAppStore';
@@ -6,9 +6,11 @@ import { useSessionStore } from '../../stores/useSessionStore';
 import { useToastStore } from '../../stores/useToastStore';
 import { cn } from '../../utils/cn';
 import { formatShortCode } from '../../utils/formatters';
+import { parsePairingPayload, type ParsedPairingPayload } from '../../utils/pairingLink';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
 import { DeviceConnectionVisual } from './DeviceConnectionVisual';
+import { QrScanner } from './QrScanner';
 
 export function PairingModal() {
   const open = useAppStore((s) => s.pairingModalOpen);
@@ -58,11 +60,14 @@ export function PairingModal() {
   const [pastedOffer, setPastedOffer] = useState('');
   const [pastedAnswer, setPastedAnswer] = useState('');
   const [busy, setBusy] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   useEffect(() => {
     if (open) {
       setTab(selectedMode === 'remote' ? 'remote' : 'offline');
       setHideCode(hideCodeDefault);
+    } else {
+      setScannerOpen(false);
     }
   }, [open, selectedMode, hideCodeDefault]);
 
@@ -184,14 +189,34 @@ export function PairingModal() {
     }
   };
 
-  const handleJoinRemote = async () => {
+  const handleJoinRemote = async (override?: ParsedPairingPayload) => {
     setBusy(true);
     try {
-      await joinRemoteSession(joinCode);
+      const code = override?.pairingCode ?? joinCode;
+      await joinRemoteSession(code, override?.sessionId);
     } finally {
       setBusy(false);
     }
   };
+
+  const handleQrScanned = useCallback((payload: ParsedPairingPayload) => {
+    setScannerOpen(false);
+    setJoinCode(payload.pairingCode);
+    setRemoteAction('join');
+    pushToast({
+      type: 'info',
+      title: 'QR code scanned',
+      description: `Connecting with code ${formatShortCode(payload.pairingCode)}…`,
+    });
+    void (async () => {
+      setBusy(true);
+      try {
+        await joinRemoteSession(payload.pairingCode, payload.sessionId);
+      } finally {
+        setBusy(false);
+      }
+    })();
+  }, [joinRemoteSession, pushToast]);
 
   const handleCreateOffer = async () => {
     setBusy(true);
@@ -405,7 +430,21 @@ export function PairingModal() {
                           ) : null}
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          {qrPayload ? (
+                            <>
+                              <Button variant="secondary" size="sm" onClick={() => void copyText('link', qrPayload)}>
+                                {copiedKey === 'link' ? <Check className="h-3.5 w-3.5 text-accent-success" /> : <Link2 className="h-3.5 w-3.5" />}
+                                <span>{copiedKey === 'link' ? 'Link Copied' : 'Copy Invite Link'}</span>
+                              </Button>
+                              {typeof navigator !== 'undefined' && typeof navigator.share === 'function' ? (
+                                <Button variant="secondary" size="sm" onClick={() => void shareText('DirectDrop Pairing Link', qrPayload)}>
+                                  <Share2 className="h-3.5 w-3.5" />
+                                  <span>Share</span>
+                                </Button>
+                              ) : null}
+                            </>
+                          ) : null}
                           <Button variant="secondary" size="sm" loading={busy} onClick={() => void handleStartRemote()}>
                             Regenerate Code
                           </Button>
@@ -413,6 +452,9 @@ export function PairingModal() {
                             Cancel
                           </Button>
                         </div>
+                        <p className="text-[11px] text-content-muted text-center max-w-xs leading-relaxed">
+                          Scan this QR code with your phone Camera app or the in-app scanner on the other device to connect automatically.
+                        </p>
                       </div>
                     ) : (
                       <div className="text-center py-4 space-y-4">
@@ -427,39 +469,72 @@ export function PairingModal() {
                   </div>
                 ) : (
                   <div className="space-y-4 py-2">
-                    <div>
-                      <label htmlFor="dd-join-code" className="block text-xs font-medium text-content-secondary mb-2">
-                        6-digit pairing code from the other device
-                      </label>
-                      <input
-                        id="dd-join-code"
-                        type="text"
-                        inputMode="numeric"
-                        pattern="[0-9]*"
-                        autoComplete="one-time-code"
-                        enterKeyHint="go"
-                        maxLength={6}
-                        value={joinCode}
-                        onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && joinCode.length === 6 && !busy) {
-                            void handleJoinRemote();
-                          }
-                        }}
-                        placeholder="000000"
-                        className="w-full h-12 rounded-xl bg-surface-elevated border border-border-strong px-4 text-center font-mono text-2xl tracking-[0.28em] text-content-primary focus:outline-none focus:ring-2 focus:ring-accent-violet/60 tabular-nums"
+                    {scannerOpen ? (
+                      <QrScanner
+                        onScan={handleQrScanned}
+                        onClose={() => setScannerOpen(false)}
                       />
-                    </div>
-                    <Button
-                      variant="primary"
-                      size="lg"
-                      className="w-full"
-                      loading={busy}
-                      disabled={joinCode.length !== 6}
-                      onClick={() => void handleJoinRemote()}
-                    >
-                      Connect to Device
-                    </Button>
+                    ) : (
+                      <>
+                        <Button
+                          variant="cyan"
+                          size="md"
+                          className="w-full"
+                          onClick={() => setScannerOpen(true)}
+                        >
+                          <QrCode className="h-4 w-4" />
+                          <span>Scan QR Code</span>
+                        </Button>
+
+                        <div className="flex items-center gap-3 text-[11px] text-content-muted">
+                          <span className="flex-1 h-px bg-border-subtle" />
+                          <span>or enter 6-digit code</span>
+                          <span className="flex-1 h-px bg-border-subtle" />
+                        </div>
+
+                        <div>
+                          <label htmlFor="dd-join-code" className="block text-xs font-medium text-content-secondary mb-2">
+                            6-digit pairing code from the other device
+                          </label>
+                          <input
+                            id="dd-join-code"
+                            type="text"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
+                            autoComplete="one-time-code"
+                            enterKeyHint="go"
+                            value={joinCode}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              const parsedUrl = parsePairingPayload(raw);
+                              if (parsedUrl && raw.trim().length > 6) {
+                                setJoinCode(parsedUrl.pairingCode);
+                                void handleJoinRemote(parsedUrl);
+                                return;
+                              }
+                              setJoinCode(raw.replace(/\D/g, '').slice(0, 6));
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && joinCode.length === 6 && !busy) {
+                                void handleJoinRemote();
+                              }
+                            }}
+                            placeholder="000000"
+                            className="w-full h-12 rounded-xl bg-surface-elevated border border-border-strong px-4 text-center font-mono text-2xl tracking-[0.28em] text-content-primary focus:outline-none focus:ring-2 focus:ring-accent-violet/60 tabular-nums"
+                          />
+                        </div>
+                        <Button
+                          variant="primary"
+                          size="lg"
+                          className="w-full"
+                          loading={busy}
+                          disabled={joinCode.length !== 6}
+                          onClick={() => void handleJoinRemote()}
+                        >
+                          Connect to Device
+                        </Button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>

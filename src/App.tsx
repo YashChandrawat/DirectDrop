@@ -15,6 +15,7 @@ import { SendFiles } from './pages/SendFiles';
 import { Settings } from './pages/Settings';
 import { useAppStore } from './stores/useAppStore';
 import { useSessionStore } from './stores/useSessionStore';
+import { consumePairingParamsFromUrl } from './utils/pairingLink';
 
 export default function App() {
   const activePage = useAppStore((s) => s.activePage);
@@ -55,6 +56,15 @@ export default function App() {
   // Keep peer connection alive across mobile app / browser tab switches
   useEffect(() => {
     return useSessionStore.getState().initLifecycleListeners();
+  }, []);
+
+  // Auto-join when opened from a scanned QR code link (?pair=123456&sid=...)
+  useEffect(() => {
+    const payload = consumePairingParamsFromUrl();
+    if (!payload) return;
+    useAppStore.getState().setSelectedMode('remote');
+    useAppStore.getState().setPairingModalOpen(true);
+    void useSessionStore.getState().joinRemoteSession(payload.pairingCode, payload.sessionId);
   }, []);
 
   const renderPage = () => {
